@@ -407,7 +407,7 @@ export const PolicyCustomizationStudio: React.FC<PolicyCustomizationStudioProps>
 
               <div className="pt-3 border-t border-slate-800 flex items-center justify-between">
                 <div>
-                  <span className="text-xs text-slate-400 block">Payable {frequency.replace('_', ' ')}:</span>
+                  <span className="text-xs text-slate-400 block">Payable {frequency ? String(frequency).replace(/_/g, ' ') : 'Annual'}:</span>
                   <span className="text-2xl font-black text-white tracking-tight block">
                     {formatINR(finalInstallment)}
                   </span>

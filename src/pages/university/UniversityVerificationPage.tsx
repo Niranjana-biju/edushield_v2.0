@@ -223,7 +223,7 @@ export const UniversityVerificationPage: React.FC = () => {
                     <Badge status={claim.universityVerification?.status || 'PENDING'} />
                   </div>
                   <div className="font-bold text-slate-900 text-sm mt-1">{claim.studentName}</div>
-                  <div className="text-slate-500 text-[11px] mt-0.5">{claim.claimType.replace('_', ' ')}</div>
+                  <div className="text-slate-500 text-[11px] mt-0.5 capitalize">{claim.claimType ? String(claim.claimType).replace(/_/g, ' ') : 'General Disruption'}</div>
                   <div className="mt-2 text-slate-800 font-semibold flex justify-between items-center">
                     <span>Claimed Dues:</span>
                     <span className="text-amber-800 font-bold">{formatINR(claim.requestedAmount)}</span>

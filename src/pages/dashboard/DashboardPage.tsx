@@ -368,19 +368,19 @@ export const DashboardPage: React.FC = () => {
     const studentProfile = students.find(s => 
       s.id === user?.id || 
       (isCanonicalDemo && s.id === 'stud_aarav_1') ||
-      s.fullName.toLowerCase() === user?.displayName.toLowerCase()
+      (Boolean(s.fullName) && Boolean(user?.displayName) && s.fullName.toLowerCase() === user?.displayName?.toLowerCase())
     ) || students[0];
 
     const studentPolicy = policies.find(p => 
       p.studentId === studentProfile?.id || 
       (isCanonicalDemo && p.id === 'pol_active_aarav') ||
-      p.studentName.toLowerCase() === user?.displayName.toLowerCase()
+      (Boolean(p.studentName) && Boolean(user?.displayName) && p.studentName.toLowerCase() === user?.displayName?.toLowerCase())
     );
 
     const studentClaim = claims.find(c => 
       c.studentId === studentProfile?.id || 
       (isCanonicalDemo && c.id === 'clm_active_1') ||
-      c.studentName.toLowerCase() === user?.displayName.toLowerCase()
+      (Boolean(c.studentName) && Boolean(user?.displayName) && c.studentName.toLowerCase() === user?.displayName?.toLowerCase())
     );
 
     const coverageAmount = studentPolicy?.coverageAmount || (studentProfile ? studentProfile.annualTuitionFee * studentProfile.totalCourseDurationYears : 1200000);
@@ -404,7 +404,9 @@ export const DashboardPage: React.FC = () => {
           {studentClaim && (
             <div className="bg-teal-800/80 p-3 rounded-xl border border-teal-700 text-right">
               <span className="text-[11px] text-teal-300 block">Claim Status</span>
-              <span className="text-sm font-bold text-white">{studentClaim.status.replace('_', ' ')}</span>
+              <span className="text-sm font-bold text-white">
+                {studentClaim.status ? String(studentClaim.status).replace(/_/g, ' ') : 'Pending'}
+              </span>
             </div>
           )}
         </div>
@@ -420,14 +422,14 @@ export const DashboardPage: React.FC = () => {
           <StatCard
             title="Coverage Policy"
             value={policyStatus}
-            subtitle={studentPolicy ? `Policy #${studentPolicy.policyNumber}` : 'Protected under Parent Policy'}
+            subtitle={studentPolicy ? `Policy #${studentPolicy.policyNumber || 'N/A'}` : 'Protected under Parent Policy'}
             icon={CheckCircle2}
             color="emerald"
           />
           <StatCard
             title="Claim Support"
-            value={studentClaim ? studentClaim.status.replace('_', ' ') : 'None Pending'}
-            subtitle={studentClaim ? `Claim #${studentClaim.claimNumber}` : 'No active disruptions reported'}
+            value={studentClaim?.status ? String(studentClaim.status).replace(/_/g, ' ') : 'None Pending'}
+            subtitle={studentClaim ? `Claim #${studentClaim.claimNumber || 'N/A'}` : 'No active disruptions reported'}
             icon={FileText}
             color="amber"
           />
@@ -474,7 +476,7 @@ export const DashboardPage: React.FC = () => {
                   <Badge status={studentClaim.status} />
                 </div>
                 <p className="text-xs text-slate-600 mb-4">
-                  Claim #{studentClaim.claimNumber} • Filed for {studentClaim.claimType.replace('_', ' ')} (Requested: {formatINR(studentClaim.requestedAmount)})
+                  Claim #{studentClaim.claimNumber || 'N/A'} • Filed for {studentClaim.claimType ? String(studentClaim.claimType).replace(/_/g, ' ') : 'General Disruption'} (Requested: {formatINR(studentClaim.requestedAmount || 0)})
                 </p>
 
                 <div className="flex items-center justify-between text-xs pt-3 border-t border-slate-100">
@@ -681,25 +683,25 @@ export const DashboardPage: React.FC = () => {
                 {claims.map((claim) => (
                   <tr key={claim.id} className="hover:bg-slate-50/70 transition">
                     <td className="px-6 py-4 font-mono font-bold text-slate-900">
-                      {claim.claimNumber}
+                      {claim.claimNumber || 'N/A'}
                     </td>
                     <td className="px-6 py-4">
-                      <div className="font-bold text-slate-900">{claim.studentName}</div>
-                      <div className="text-[11px] text-slate-500">{claim.universityName}</div>
+                      <div className="font-bold text-slate-900">{claim.studentName || 'Student'}</div>
+                      <div className="text-[11px] text-slate-500">{claim.universityName || 'University'}</div>
                     </td>
-                    <td className="px-6 py-4 font-medium text-slate-700">
-                      {claim.claimType.replace('_', ' ')}
+                    <td className="px-6 py-4 font-medium text-slate-700 capitalize">
+                      {claim.claimType ? String(claim.claimType).replace(/_/g, ' ') : 'General Disruption'}
                     </td>
                     <td className="px-6 py-4 font-bold text-slate-900">
-                      {formatINR(claim.requestedAmount)}
+                      {formatINR(claim.requestedAmount || 0)}
                     </td>
                     <td className="px-6 py-4">
                       <span className="font-bold text-teal-700 bg-teal-50 px-2 py-0.5 rounded border border-teal-200">
-                        {claim.readinessScore}%
+                        {claim.readinessScore ?? 0}%
                       </span>
                     </td>
                     <td className="px-6 py-4">
-                      <Badge status={claim.status} />
+                      <Badge status={claim.status || 'UNDER_REVIEW'} />
                     </td>
                     <td className="px-6 py-4 text-right">
                       <Link
@@ -791,10 +793,10 @@ export const DashboardPage: React.FC = () => {
                 <div key={claim.id} className="p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3">
                   <div>
                     <div className="font-semibold text-slate-900 text-sm">
-                      {claim.studentName} — Claim #{claim.claimNumber}
+                      {claim.studentName || 'Student'} — Claim #{claim.claimNumber || 'N/A'}
                     </div>
                     <div className="text-xs text-slate-500 mt-0.5">
-                      Claimed Tuition: {formatINR(claim.requestedAmount)} • Event: {claim.claimType}
+                      Claimed Tuition: {formatINR(claim.requestedAmount || 0)} • Event: {claim.claimType ? String(claim.claimType).replace(/_/g, ' ') : 'Academic Disruption'}
                     </div>
                   </div>
                   <div className="flex items-center gap-3">
@@ -822,7 +824,7 @@ export const DashboardPage: React.FC = () => {
     const totalPolicies = policies.length;
     const activePolicies = policies.filter(p => p.status === 'ACTIVE').length;
     const totalClaims = claims.length;
-    const totalClaimAmount = claims.reduce((acc, c) => acc + c.requestedAmount, 0);
+    const totalClaimAmount = claims.reduce((acc, c) => acc + (c.requestedAmount || 0), 0);
 
     const claimsByStatusData = [
       { name: 'Submitted', count: claims.filter(c => c.status === 'SUBMITTED').length, color: '#0284c7' },

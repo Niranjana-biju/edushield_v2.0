@@ -56,7 +56,7 @@ export const UnauthorizedPage: React.FC<UnauthorizedPageProps> = ({ requiredRole
             <div className="flex items-center justify-between pt-1">
               <span className="text-slate-500">Required Roles:</span>
               <span className="font-semibold text-slate-700 text-[11px]">
-                {requiredRoles.map(r => r.replace('_', ' ')).join(', ')}
+                {requiredRoles.map(r => r ? String(r).replace(/_/g, ' ') : '').filter(Boolean).join(', ')}
               </span>
             </div>
           )}

@@ -451,7 +451,7 @@ export const PolicyDetailPage: React.FC = () => {
                   <div className="space-y-1.5">
                     {policy.financialLimitsSnapshot.sublimits.map((sub, i) => (
                       <div key={i} className="flex justify-between p-2 rounded bg-slate-50 border border-slate-200">
-                        <span className="capitalize">{sub.benefitCategory.replace(/_/g, ' ')}</span>
+                        <span className="capitalize">{sub.benefitCategory ? String(sub.benefitCategory).replace(/_/g, ' ') : 'Benefit'}</span>
                         <span className="font-bold">{formatINR(sub.limitAmount)}</span>
                       </div>
                     ))}

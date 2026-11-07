@@ -98,19 +98,42 @@ function ensureLocalSeed() {
 
 ensureLocalSeed();
 
+export function sanitizeClaim(raw: any): EducationClaim {
+  if (!raw || typeof raw !== 'object') return raw;
+  return {
+    ...raw,
+    claimType: raw.claimType || raw.type || raw.eventType || 'CRITICAL_ILLNESS',
+    status: raw.status || 'UNDER_REVIEW',
+    requestedAmount: Number(raw.requestedAmount) || 0,
+    eligibleAmount: Number(raw.eligibleAmount) || Number(raw.requestedAmount) || 0,
+    approvedAmount: Number(raw.approvedAmount) || 0,
+    readinessScore: Number(raw.readinessScore) || 0,
+    claimNumber: raw.claimNumber || `CLM-${String(raw.id || '').slice(-6)}`,
+    studentName: raw.studentName || 'Student',
+    universityName: raw.universityName || 'University',
+    guardianName: raw.guardianName || 'Parent / Guardian',
+    documents: Array.isArray(raw.documents) ? raw.documents : [],
+    reviews: Array.isArray(raw.reviews) ? raw.reviews : [],
+    readinessChecklist: Array.isArray(raw.readinessChecklist) ? raw.readinessChecklist : []
+  };
+}
+
 export class Repository<T extends { id: string }> {
   private collectionName: string;
   private storageKey: string;
+  private sanitizer?: (item: any) => T;
 
-  constructor(collectionName: string, storageKey: string) {
+  constructor(collectionName: string, storageKey: string, sanitizer?: (item: any) => T) {
     this.collectionName = collectionName;
     this.storageKey = storageKey;
+    this.sanitizer = sanitizer;
   }
 
   private getLocal(): T[] {
     try {
       const data = localStorage.getItem(this.storageKey);
-      return data ? JSON.parse(data) : [];
+      const parsed = data ? JSON.parse(data) : [];
+      return this.sanitizer ? parsed.map(this.sanitizer) : parsed;
     } catch {
       return [];
     }
@@ -129,7 +152,10 @@ export class Repository<T extends { id: string }> {
       const colRef = collection(db, this.collectionName);
       const snapshot = await getDocs(colRef);
       if (!snapshot.empty) {
-        const firestoreItems = snapshot.docs.map((d: any) => ({ ...d.data(), id: d.id } as T));
+        const firestoreItems = snapshot.docs.map((d: any) => {
+          const raw = { ...d.data(), id: d.id };
+          return this.sanitizer ? this.sanitizer(raw) : (raw as T);
+        });
         const local = this.getLocal();
         // Merge: combine Firestore items with locally stored items by ID.
         // Firestore takes precedence for overlapping IDs, but local non-synced items are preserved.
@@ -151,7 +177,8 @@ export class Repository<T extends { id: string }> {
       const docRef = doc(db, this.collectionName, id);
       const snap = await getDoc(docRef);
       if (snap.exists()) {
-        const item = { ...snap.data(), id: snap.id } as T;
+        const raw = { ...snap.data(), id: snap.id };
+        const item = this.sanitizer ? this.sanitizer(raw) : (raw as T);
         // Keep local cache fresh with the latest document
         const local = this.getLocal();
         const idx = local.findIndex(i => i.id === id);
@@ -240,7 +267,7 @@ export const UniversitiesRepo = new Repository<University>('universities', STORA
 export const StudentsRepo = new Repository<Student>('students', STORAGE_KEYS.STUDENTS);
 export const QuotesRepo = new Repository<Quote>('quotes', STORAGE_KEYS.QUOTES);
 export const PoliciesRepo = new Repository<EducationPolicy>('educationPolicies', STORAGE_KEYS.POLICIES);
-export const ClaimsRepo = new Repository<EducationClaim>('educationClaims', STORAGE_KEYS.CLAIMS);
+export const ClaimsRepo = new Repository<EducationClaim>('educationClaims', STORAGE_KEYS.CLAIMS, sanitizeClaim);
 export const AuditsRepo = new Repository<AuditLog>('auditLogs', STORAGE_KEYS.AUDITS);
 export const NotificationsRepo = new Repository<NotificationItem>('notifications', STORAGE_KEYS.NOTIFICATIONS);
 export const UsersRepo = new Repository<UserProfile>('users', STORAGE_KEYS.USERS);

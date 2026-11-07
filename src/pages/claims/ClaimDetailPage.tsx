@@ -143,8 +143,8 @@ export const ClaimDetailPage: React.FC = () => {
             <Badge status={claim.status} />
             <span className="text-xs text-slate-400">Filed {formatDate(claim.createdAt)}</span>
           </div>
-          <h1 className="text-2xl font-bold text-slate-900 mt-1">
-            {claim.claimType.replace('_', ' ')}
+          <h1 className="text-2xl font-bold text-slate-900 mt-1 capitalize">
+            {claim.claimType ? String(claim.claimType).replace(/_/g, ' ') : 'General Disruption'}
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
             Student: <strong>{claim.studentName}</strong> • {claim.universityName} • Policy #{claim.policyNumber}

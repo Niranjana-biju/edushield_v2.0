@@ -154,7 +154,7 @@ export const ClaimListPage: React.FC = () => {
 
                 <div>
                   <h3 className="text-base font-bold text-slate-900">
-                    {claim.claimType.replace('_', ' ')} — {claim.studentName}
+                    {(claim.claimType ? String(claim.claimType).replace(/_/g, ' ') : 'General Disruption')} — {claim.studentName || 'Student'}
                   </h3>
                   <div className="text-xs text-slate-500 mt-0.5">
                     {claim.universityName} • Policy #{claim.policyNumber}

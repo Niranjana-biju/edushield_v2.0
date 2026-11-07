@@ -316,7 +316,7 @@ export const PolicyComparePage: React.FC = () => {
                   {comparedProducts.map(p => (
                     <td key={p.id} className="p-4 text-[11px] text-slate-700 space-y-1">
                       <div>Free-Look: <strong>{p.cancellationConditions.freeLookPeriodDays} Days</strong></div>
-                      <div>Method: <strong className="uppercase">{p.cancellationConditions.refundMethod.replace(/_/g, ' ')}</strong></div>
+                      <div>Method: <strong className="uppercase">{p.cancellationConditions?.refundMethod ? String(p.cancellationConditions.refundMethod).replace(/_/g, ' ') : 'Short Period'}</strong></div>
                       <div className="text-[10px] text-slate-400">Claims made: 0% refund</div>
                     </td>
                   ))}
