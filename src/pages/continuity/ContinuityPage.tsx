@@ -2,14 +2,9 @@ import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { 
   Sparkles, 
-  ShieldCheck, 
-  AlertTriangle, 
-  CheckCircle2, 
-  TrendingUp, 
   ArrowRight,
   Calculator,
-  Sliders,
-  DollarSign
+  Sliders
 } from 'lucide-react';
 import { 
   ResponsiveContainer, 
@@ -22,16 +17,16 @@ import {
   Legend 
 } from 'recharts';
 import { useAuth } from '../../contexts/AuthContext';
-import { PoliciesRepo, StudentsRepo } from '../../repositories/firestoreRepo';
+import { fetchScopedPolicies, fetchScopedStudents } from '../../services/scopedDataService';
 import { calculateFundingGap, formatINR } from '../../utils/businessRules';
 import { FundingGapAnalysis } from '../../models/insurance';
 
 export const ContinuityPage: React.FC = () => {
-  const { user } = useAuth();
+  const { user, role } = useAuth();
 
   // Inputs
   const [studentName, setStudentName] = useState('Aarav Sharma');
-  const [courseName, setCourseName] = useState('B.Tech in Computer Science & Engineering (IIT Delhi)');
+  const [courseName] = useState('B.Tech in Computer Science & Engineering (IIT Delhi)');
   const [currentYear, setCurrentYear] = useState<number>(2);
   const [totalCourseYears, setTotalCourseYears] = useState<number>(4);
   const [annualTuition, setAnnualTuition] = useState<number>(220000);
@@ -55,9 +50,9 @@ export const ContinuityPage: React.FC = () => {
   useEffect(() => {
     async function loadUserPolicy() {
       try {
-        const [policies, students] = await Promise.all([
-          PoliciesRepo.getAll(),
-          StudentsRepo.getAll()
+        const [policies] = await Promise.all([
+          fetchScopedPolicies(user, role),
+          fetchScopedStudents(user, role)
         ]);
         const isDemoGuardian = user?.email === 'guardian@edushield.demo';
         const myPol = policies.find(p => p.status === 'ACTIVE' && (
@@ -74,7 +69,7 @@ export const ContinuityPage: React.FC = () => {
       }
     }
     loadUserPolicy();
-  }, [user]);
+  }, [user, role]);
 
   // Recalculate on any input change
   useEffect(() => {

@@ -77,7 +77,11 @@ export const ExistingPoliciesSummary: React.FC<ExistingPoliciesSummaryProps> = (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             {policies.map((policy) => {
               const matchedStudent = students.find(s => s.id === policy.studentId);
-              const relatedClaims = claims.filter(c => c.policyId === policy.id);
+              const relatedClaims = claims
+                .filter(c => c.policyId === policy.id)
+                .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0).getTime() - new Date(a.updatedAt || a.createdAt || 0).getTime());
+              const latestClaim = relatedClaims[0];
+              const registrarStatus = latestClaim?.universityVerification?.status || 'PENDING';
 
               return (
                 <div 
@@ -124,18 +128,36 @@ export const ExistingPoliciesSummary: React.FC<ExistingPoliciesSummaryProps> = (
                   </div>
 
                   {/* Claims in Progress on this Policy if any */}
-                  {relatedClaims.length > 0 && (
-                    <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200/80 text-xs space-y-1">
-                      <div className="flex items-center justify-between">
+                  {latestClaim && (
+                    <div className="p-3 rounded-xl bg-amber-50/70 border border-amber-200/80 text-xs space-y-1.5">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
                         <span className="font-bold text-amber-900 flex items-center gap-1.5">
                           <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
                           <span>Active Claim In Adjudication</span>
                         </span>
-                        <Badge status={relatedClaims[0].status} />
+                        <div className="flex items-center gap-1.5">
+                          <Badge status={latestClaim.status} />
+                        </div>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-amber-900">
+                        <span>Registrar Status:</span>
+                        <Badge status={registrarStatus} />
                       </div>
                       <p className="text-[11px] text-amber-800 leading-tight">
-                        Claim #{relatedClaims[0].claimNumber} • Requested {formatINR(relatedClaims[0].requestedAmount)} • Direct university escrow verification underway.
+                        Claim #{latestClaim.claimNumber} • Requested {formatINR(latestClaim.requestedAmount)}
+                        {latestClaim.universityVerification?.officerRemarks
+                          ? ` • ${latestClaim.universityVerification.officerRemarks}`
+                          : ' • Direct university escrow verification underway.'}
                       </p>
+                      <div className="pt-0.5">
+                        <Link
+                          to={`/claims/${latestClaim.id}`}
+                          className="text-[11px] font-bold text-amber-900 hover:underline inline-flex items-center gap-1"
+                        >
+                          <span>Inspect Claim &amp; Registrar Status</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </Link>
+                      </div>
                     </div>
                   )}
 

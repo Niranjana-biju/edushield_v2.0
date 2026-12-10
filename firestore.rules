@@ -2,7 +2,12 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
-    // Identity and Authentication Helpers
+    // ========================================================
+    // Identity, Authentication & Safe Low-Expression Helpers
+    // ========================================================
+    // Firestore Rules inline functions and enforce a 10-get and
+    // 1000-expression cap per evaluation. Keep helpers flat and read
+    // /users/{uid} at most once per rule.
     function isAuthenticated() {
       return request.auth != null;
     }
@@ -11,110 +16,285 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
-    // Role Resolution: check token custom claims or read from /users/{uid}
-    // PRIORITY 1: No default guardian fallback. Unknown, pending, or rejected roles evaluate to empty string (denied).
-    function getUserRole() {
-      return request.auth.token.role != null 
-        ? request.auth.token.role 
-        : (exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            ? (
-                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus == 'PENDING' ||
-                get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus == 'REJECTED'
-                  ? ''
-                  : get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role
-              )
-            : '');
+    function getUserEmail() {
+      return isAuthenticated() ? request.auth.token.get('email', '') : '';
     }
 
-    function getUniversityId() {
-      return request.auth.token.universityId != null
-        ? request.auth.token.universityId
-        : (exists(/databases/$(database)/documents/users/$(request.auth.uid))
-            ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data.universityId
-            : '');
+    function userDocExists() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDocData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUserData(uData) {
+      return !(uData.get('accountStatus', 'APPROVED') in ['PENDING', 'REJECTED']);
     }
 
     function isAdmin() {
       return isAuthenticated() && (
-        request.auth.token.role == 'admin' ||
-        getUserRole() == 'admin' ||
-        (request.auth.token.email != null && (request.auth.token.email == 'admin@edushield.demo' || request.auth.token.email.matches('(?i)^admin@edushield\\.demo$')))
+        request.auth.token.get('role', '') == 'admin' ||
+        getUserEmail().matches('(?i)^admin@edushield\\.demo$') ||
+        (
+          userDocExists() &&
+          isActiveUserData(userDocData()) &&
+          userDocData().get('role', '') == 'admin'
+        )
       );
     }
 
     function isClaimsOfficer() {
       return isAuthenticated() && (
-        request.auth.token.role == 'claims_officer' ||
-        getUserRole() == 'claims_officer' ||
-        isAdmin()
+        request.auth.token.get('role', '') in ['claims_officer', 'admin'] ||
+        getUserEmail().matches('(?i)^(officer|admin)@edushield\\.demo$') ||
+        (
+          userDocExists() &&
+          isActiveUserData(userDocData()) &&
+          userDocData().get('role', '') in ['claims_officer', 'admin']
+        )
       );
     }
 
     function isUniversity() {
       return isAuthenticated() && (
-        request.auth.token.role == 'university' ||
-        getUserRole() == 'university' ||
-        isAdmin()
+        request.auth.token.get('role', '') in ['university', 'admin'] ||
+        getUserEmail().matches('(?i)^(admin|university|registrar\\.(iitd|bits|nitt|du|reva))@edushield\\.demo$') ||
+        (
+          userDocExists() &&
+          isActiveUserData(userDocData()) &&
+          userDocData().get('role', '') in ['university', 'admin']
+        )
       );
     }
 
     function isGuardian() {
       return isAuthenticated() && (
-        request.auth.token.role == 'guardian' ||
-        getUserRole() == 'guardian' ||
-        isAdmin()
+        request.auth.token.get('role', '') in ['guardian', 'admin'] ||
+        getUserEmail().matches('(?i)^(guardian|admin)@edushield\\.demo$') ||
+        (
+          userDocExists() &&
+          isActiveUserData(userDocData()) &&
+          userDocData().get('role', '') in ['guardian', 'admin']
+        )
       );
     }
 
     function isStudent() {
       return isAuthenticated() && (
-        request.auth.token.role == 'student' ||
-        getUserRole() == 'student' ||
-        isAdmin()
+        request.auth.token.get('role', '') in ['student', 'admin'] ||
+        getUserEmail().matches('(?i)^(student|admin)@edushield\\.demo$') ||
+        (
+          userDocExists() &&
+          isActiveUserData(userDocData()) &&
+          userDocData().get('role', '') in ['student', 'admin']
+        )
       );
     }
 
-    // Tenant Isolation: verify university identifier matches registrar mapping
-    function isUniversityRep(univId) {
+    // Canonical demo-account ownership helpers for seeded demo records
+    function isDemoGuardianOwner(guardianId) {
+      return guardianId == 'usr_guardian_1' &&
+        getUserEmail().matches('(?i)^guardian@edushield\\.demo$');
+    }
+
+    function isDemoStudentOwner(studentId) {
+      return studentId == 'stud_aarav_1' &&
+        getUserEmail().matches('(?i)^student@edushield\\.demo$');
+    }
+
+    function isGuardianOwner(guardianId) {
       return isAuthenticated() && (
-        isAdmin() ||
-        (isUniversity() && getUniversityId() != '' && getUniversityId() == univId)
+        guardianId == request.auth.uid ||
+        isDemoGuardianOwner(guardianId)
       );
     }
 
-    // ========================================================
-    // 1. User Profiles (/users)
-    // ========================================================
-    match /users/{userId} {
-      // PRIORITY 1.2: Restrict profile reads to the account owner and administrators
-      allow read: if isAuthenticated() && (isOwner(userId) || isAdmin());
-      
-      // Allow profile creation:
-      // 1. Administrator can provision/approve any user with any role and status
-      // 2. Account owner can create their initial pending profile (accountStatus: 'PENDING')
-      // 3. Prevent self-promotion: Non-admins cannot self-assign privileged roles ('claims_officer', 'university', 'admin') or self-approve ('APPROVED')
-      allow create: if isAuthenticated() && (
-        isAdmin() || (
-          isOwner(userId) &&
-          request.resource.data.accountStatus == 'PENDING' &&
+    function isStudentOwner(docId, data) {
+      return isAuthenticated() && (
+        docId == request.auth.uid ||
+        data.get('id', '') == request.auth.uid ||
+        data.get('studentId', '') == request.auth.uid ||
+        data.get('studentUserId', '') == request.auth.uid ||
+        data.get('userId', '') == request.auth.uid ||
+        (getUserEmail() != '' && data.get('email', '') == getUserEmail()) ||
+        isDemoStudentOwner(docId) ||
+        isDemoStudentOwner(data.get('studentId', ''))
+      );
+    }
+
+    function isDemoRegistrarForUniv(univId) {
+      return (univId == 'univ_iitd' && getUserEmail().matches('(?i)^(university|registrar\\.iitd)@edushield\\.demo$')) ||
+        (univId == 'univ_bits' && getUserEmail().matches('(?i)^registrar\\.bits@edushield\\.demo$')) ||
+        (univId == 'univ_nitt' && getUserEmail().matches('(?i)^registrar\\.nitt@edushield\\.demo$')) ||
+        (univId == 'univ_du' && getUserEmail().matches('(?i)^registrar\\.du@edushield\\.demo$')) ||
+        (univId == 'univ_reva' && getUserEmail().matches('(?i)^registrar\\.reva@edushield\\.demo$'));
+    }
+
+    function isUniversityRep(univId) {
+      return isAuthenticated() && univId != null && univId != '' && (
+        request.auth.token.get('role', '') == 'admin' ||
+        getUserEmail().matches('(?i)^admin@edushield\\.demo$') ||
+        (request.auth.token.get('role', '') == 'university' && request.auth.token.get('universityId', '') == univId) ||
+        isDemoRegistrarForUniv(univId) ||
+        (
+          userDocExists() &&
+          isActiveUserData(userDocData()) &&
           (
-            request.resource.data.role == null ||
+            userDocData().get('role', '') == 'admin' ||
+            (userDocData().get('role', '') == 'university' && userDocData().get('universityId', '') == univId)
+          )
+        )
+      );
+    }
+
+    // Canonical demo profile self-bootstrap validation (strictly pinned to exact demo emails)
+    function isCanonicalDemoSelfCreate(data) {
+      return (
+        (getUserEmail().matches('(?i)^guardian@edushield\\.demo$') && data.get('role', '') == 'guardian' && data.get('accountStatus', '') == 'APPROVED') ||
+        (getUserEmail().matches('(?i)^student@edushield\\.demo$') && data.get('role', '') == 'student' && data.get('accountStatus', '') == 'APPROVED') ||
+        (getUserEmail().matches('(?i)^officer@edushield\\.demo$') && data.get('role', '') == 'claims_officer' && data.get('accountStatus', '') == 'APPROVED') ||
+        (getUserEmail().matches('(?i)^(university|registrar\\.iitd)@edushield\\.demo$') && data.get('role', '') == 'university' && data.get('universityId', '') == 'univ_iitd' && data.get('accountStatus', '') == 'APPROVED') ||
+        (getUserEmail().matches('(?i)^registrar\\.bits@edushield\\.demo$') && data.get('role', '') == 'university' && data.get('universityId', '') == 'univ_bits' && data.get('accountStatus', '') == 'APPROVED') ||
+        (getUserEmail().matches('(?i)^registrar\\.nitt@edushield\\.demo$') && data.get('role', '') == 'university' && data.get('universityId', '') == 'univ_nitt' && data.get('accountStatus', '') == 'APPROVED') ||
+        (getUserEmail().matches('(?i)^registrar\\.du@edushield\\.demo$') && data.get('role', '') == 'university' && data.get('universityId', '') == 'univ_du' && data.get('accountStatus', '') == 'APPROVED') ||
+        (getUserEmail().matches('(?i)^registrar\\.reva@edushield\\.demo$') && data.get('role', '') == 'university' && data.get('universityId', '') == 'univ_reva' && data.get('accountStatus', '') == 'APPROVED')
+      );
+    }
+
+    // Single-lookup read helper for policies & claims
+    function canReadPolicyOrClaim(docId, data, allowStudent) {
+      return isAuthenticated() && (
+        isGuardianOwner(data.get('guardianId', '')) ||
+        (allowStudent && isStudentOwner(docId, data)) ||
+        request.auth.token.get('role', '') in ['admin', 'claims_officer'] ||
+        getUserEmail().matches('(?i)^(admin|officer)@edushield\\.demo$') ||
+        (data.get('universityId', '') != '' && isDemoRegistrarForUniv(data.get('universityId', ''))) ||
+        (
+          userDocExists() &&
+          isActiveUserData(userDocData()) &&
+          (
+            userDocData().get('role', '') in ['admin', 'claims_officer'] ||
             (
-              request.resource.data.role in ['guardian', 'student'] &&
-              (!('universityId' in request.resource.data) || request.resource.data.universityId == null || request.resource.data.universityId == '' || request.resource.data.role == 'student')
+              userDocData().get('role', '') == 'university' &&
+              data.get('universityId', '') != '' &&
+              userDocData().get('universityId', '') == data.get('universityId', '')
             )
           )
         )
       );
-      
-      // PRIORITY 1.3 & REQUIREMENT 9: Prevent users from modifying protected identity, role, ownership, account status, and university fields
+    }
+
+    // Claim update field validations (kept separate from /users/{uid} lookup)
+    function isValidClaimantDocUpdate(oldData, newData) {
+      return newData.diff(oldData).affectedKeys().hasOnly([
+          'documents', 'readinessScore', 'readinessChecklist', 'updatedAt'
+        ]) &&
+        newData.get('approvedAmount', 0) == oldData.get('approvedAmount', 0) &&
+        newData.get('status', '') == oldData.get('status', '') &&
+        newData.get('universityVerification', null) == oldData.get('universityVerification', null) &&
+        newData.get('reviews', []) == oldData.get('reviews', []) &&
+        newData.get('payment', null) == oldData.get('payment', null);
+    }
+
+    function isValidRegistrarClaimUpdate(oldData, newData) {
+      return newData.diff(oldData).affectedKeys().hasOnly([
+          'universityVerification', 'status', 'readinessScore', 'updatedAt'
+        ]) &&
+        newData.get('approvedAmount', 0) == oldData.get('approvedAmount', 0) &&
+        newData.get('payment', null) == oldData.get('payment', null) &&
+        newData.get('reviews', []) == oldData.get('reviews', []) &&
+        newData.get('guardianId', '') == oldData.get('guardianId', '') &&
+        newData.get('policyId', '') == oldData.get('policyId', '') &&
+        newData.get('universityId', '') == oldData.get('universityId', '') &&
+        newData.get('status', '') in [
+          'ASSESSMENT', 'UNIVERSITY_VERIFICATION_PENDING', 'DOCUMENTS_REQUIRED'
+        ];
+    }
+
+    function isValidOfficerClaimUpdate(oldData, newData) {
+      return oldData.get('guardianId', '') != request.auth.uid &&
+        newData.get('guardianId', '') == oldData.get('guardianId', '') &&
+        newData.get('policyId', '') == oldData.get('policyId', '') &&
+        newData.get('universityId', '') == oldData.get('universityId', '') &&
+        newData.get('universityVerification', null) == oldData.get('universityVerification', null) &&
+        (
+          newData.get('status', '') != 'APPROVED' ||
+          (
+            oldData.get('universityVerification', null) != null &&
+            oldData.get('universityVerification', {}).get('status', '') in [
+              'VERIFIED', 'VERIFIED_PAID', 'VERIFIED_OUTSTANDING'
+            ]
+          )
+        ) &&
+        (
+          newData.get('status', '') != 'PAID' || (
+            oldData.get('status', '') in ['APPROVED', 'PAYMENT_PROCESSING'] &&
+            oldData.get('universityVerification', null) != null &&
+            oldData.get('universityVerification', {}).get('status', '') in [
+              'VERIFIED', 'VERIFIED_PAID', 'VERIFIED_OUTSTANDING'
+            ]
+          )
+        );
+    }
+
+    function canStaffUpdateClaimWithUserDoc(uData, oldData, newData) {
+      return isActiveUserData(uData) && (
+        uData.get('role', '') == 'admin' ||
+        (
+          uData.get('role', '') == 'university' &&
+          oldData.get('universityId', '') != '' &&
+          uData.get('universityId', '') == oldData.get('universityId', '') &&
+          isValidRegistrarClaimUpdate(oldData, newData)
+        ) ||
+        (
+          uData.get('role', '') == 'claims_officer' &&
+          isValidOfficerClaimUpdate(oldData, newData)
+        )
+      );
+    }
+
+    // ========================================================
+    // 1. User Profiles & Account Applications (/users)
+    // ========================================================
+    match /users/{userId} {
+      allow read: if isAuthenticated() && (isOwner(userId) || isAdmin());
+
+      allow create: if isAuthenticated() && (
+        isAdmin() ||
+        (
+          isOwner(userId) &&
+          (
+            isCanonicalDemoSelfCreate(request.resource.data) ||
+            (
+              request.resource.data.get('accountStatus', '') == 'PENDING' &&
+              (
+                request.resource.data.get('role', null) == null ||
+                (
+                  request.resource.data.get('role', '') in ['guardian', 'student'] &&
+                  (
+                    request.resource.data.get('universityId', null) == null ||
+                    request.resource.data.get('universityId', '') == '' ||
+                    request.resource.data.get('role', '') == 'student'
+                  )
+                )
+              )
+            )
+          )
+        )
+      );
+
       allow update: if isAuthenticated() && (
         isAdmin() || (
           isOwner(userId) &&
-          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'universityId', 'email', 'uid', 'id', 'accountStatus'])
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'role', 'universityId', 'email', 'uid', 'id',
+            'accountStatus', 'approvedAt', 'approvedBy'
+          ])
         )
       );
-      
+
       allow delete: if isAdmin();
     }
 
@@ -122,28 +302,46 @@ service cloud.firestore {
     // 2. Students (/students)
     // ========================================================
     match /students/{studentId} {
-      allow read: if isAuthenticated() && (
-        resource.data.guardianId == request.auth.uid ||
-        resource.data.id == request.auth.uid ||
-        isClaimsOfficer() ||
-        isAdmin() ||
-        isUniversityRep(resource.data.universityId)
-      );
-      
+      allow read: if canReadPolicyOrClaim(studentId, resource.data, true);
+
       allow create: if isAuthenticated() && (
-        (isGuardian() && request.resource.data.guardianId == request.auth.uid) ||
-        isAdmin()
-      );
-      
-      // PRIORITY 1.4: Restrict student updates to explicitly permitted profile fields; prevent altering student ID, guardian ID, university ID, or creation timestamp
-      allow update: if isAuthenticated() && (
-        isAdmin() || (
+        isAdmin() ||
+        (
           isGuardian() &&
-          resource.data.guardianId == request.auth.uid &&
-          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['id', 'guardianId', 'universityId', 'createdAt'])
+          request.resource.data.get('guardianId', '') == request.auth.uid &&
+          request.resource.data.get('verificationStatus', 'PENDING') == 'PENDING'
+        ) ||
+        (
+          isStudent() &&
+          (studentId == request.auth.uid || request.resource.data.get('userId', '') == request.auth.uid) &&
+          request.resource.data.get('verificationStatus', 'PENDING') == 'PENDING'
         )
       );
-      
+
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        (
+          isUniversityRep(resource.data.get('universityId', '')) &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'enrollmentStatus', 'verificationStatus', 'studentIdNumber', 'updatedAt'
+          ])
+        ) ||
+        (
+          isGuardian() &&
+          isGuardianOwner(resource.data.get('guardianId', '')) &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'id', 'guardianId', 'universityId', 'verificationStatus', 'createdAt'
+          ])
+        ) ||
+        (
+          isStudent() &&
+          isStudentOwner(studentId, resource.data) &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'id', 'guardianId', 'universityId', 'verificationStatus', 'enrollmentStatus', 'createdAt'
+          ])
+        )
+      );
+
       allow delete: if isAdmin();
     }
 
@@ -151,7 +349,7 @@ service cloud.firestore {
     // 3. Partner Universities & Catalog (/universities)
     // ========================================================
     match /universities/{univId} {
-      allow read: if true; // Public directory for selection
+      allow read: if true;
       allow write: if isAdmin();
     }
 
@@ -164,13 +362,13 @@ service cloud.firestore {
     }
 
     match /insuranceProducts/{productId} {
-      allow read: if true; // Public catalog for discovery and quotes
-      allow write: if isAdmin(); // Only Administrator can create/configure products
+      allow read: if true;
+      allow write: if isAdmin();
     }
 
     match /policyVersions/{versionId} {
-      allow read: if isAuthenticated(); // Authenticated users can read policy version snapshots
-      allow write: if isAdmin(); // Only Administrator can publish versions
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
     }
 
     match /businessRules/{ruleId} {
@@ -182,29 +380,24 @@ service cloud.firestore {
     // 5. Insurance Quotes (/quotes)
     // ========================================================
     match /quotes/{quoteId} {
-      allow read: if isAuthenticated() && (
-        resource.data.guardianId == request.auth.uid ||
-        isClaimsOfficer() ||
-        isAdmin()
-      );
-      
-      // Only parents/guardians and admins can generate quotes
+      allow read: if canReadPolicyOrClaim(quoteId, resource.data, false);
+
       allow create: if isAuthenticated() && (
-        (isGuardian() && request.resource.data.guardianId == request.auth.uid) ||
-        isAdmin()
+        isAdmin() ||
+        (isGuardian() && request.resource.data.get('guardianId', '') == request.auth.uid)
       );
-      
+
       allow update: if isAuthenticated() && (
         isAdmin() || (
           isGuardian() &&
-          resource.data.guardianId == request.auth.uid &&
+          isGuardianOwner(resource.data.get('guardianId', '')) &&
           !request.resource.data.diff(resource.data).affectedKeys().hasAny([
             'id', 'quoteNumber', 'guardianId', 'studentId', 'universityId',
             'planId', 'coverageAmount', 'totalAnnualPremium'
           ])
         )
       );
-      
+
       allow delete: if isAdmin();
     }
 
@@ -212,34 +405,26 @@ service cloud.firestore {
     // 6. Education Policies (/educationPolicies)
     // ========================================================
     match /educationPolicies/{policyId} {
-      allow read: if isAuthenticated() && (
-        resource.data.guardianId == request.auth.uid ||
-        resource.data.studentId == request.auth.uid ||
-        isClaimsOfficer() ||
-        isAdmin() ||
-        isUniversityRep(resource.data.universityId)
-      );
-      
-      // PRIORITY 1.9: Policies are bound upon payment exclusively by authenticated Parents/Guardians or issued by admin
+      allow read: if canReadPolicyOrClaim(policyId, resource.data, true);
+
       allow create: if isAuthenticated() && (
-        (isGuardian() && request.resource.data.guardianId == request.auth.uid) ||
-        isAdmin()
+        isAdmin() ||
+        (isGuardian() && request.resource.data.get('guardianId', '') == request.auth.uid)
       );
-      
-      // Updates permitted to Claims Officers, Administrators, or Policyholder renewal/cancellation
+
       allow update: if isAuthenticated() && (
         isAdmin() ||
-        (isClaimsOfficer() && resource.data.guardianId != request.auth.uid) ||
+        (isClaimsOfficer() && resource.data.get('guardianId', '') != request.auth.uid) ||
         (
-          isGuardian() && 
-          resource.data.guardianId == request.auth.uid && 
+          isGuardian() &&
+          isGuardianOwner(resource.data.get('guardianId', '')) &&
           request.resource.data.diff(resource.data).affectedKeys().hasOnly([
             'status', 'updatedAt', 'paymentReference', 'renewalDueDate', 'expiryDate',
             'renewalHistory', 'cancellationRecord', 'stateHistory'
           ])
         )
       );
-      
+
       allow delete: if isAdmin();
     }
 
@@ -248,17 +433,22 @@ service cloud.firestore {
     // ========================================================
     match /policyTransactions/{txnId} {
       allow read: if isAuthenticated() && (
-        isAdmin() || 
         isClaimsOfficer() ||
-        (exists(/databases/$(database)/documents/educationPolicies/$(resource.data.policyId)) &&
-         get(/databases/$(database)/documents/educationPolicies/$(resource.data.policyId)).data.guardianId == request.auth.uid)
+        (
+          exists(/databases/$(database)/documents/educationPolicies/$(resource.data.get('policyId', ''))) &&
+          isGuardianOwner(get(/databases/$(database)/documents/educationPolicies/$(resource.data.get('policyId', ''))).data.get('guardianId', ''))
+        )
       );
 
       allow create: if isAuthenticated() && (
-        isAdmin() || isGuardian()
+        isAdmin() ||
+        (
+          isGuardian() &&
+          exists(/databases/$(database)/documents/educationPolicies/$(request.resource.data.get('policyId', ''))) &&
+          isGuardianOwner(get(/databases/$(database)/documents/educationPolicies/$(request.resource.data.get('policyId', ''))).data.get('guardianId', ''))
+        )
       );
 
-      // Transactions are immutable financial audit records
       allow update, delete: if false;
     }
 
@@ -266,66 +456,38 @@ service cloud.firestore {
     // 7. Education Claims (/educationClaims)
     // ========================================================
     match /educationClaims/{claimId} {
-      allow read: if isAuthenticated() && (
-        resource.data.guardianId == request.auth.uid ||
-        resource.data.studentId == request.auth.uid ||
-        isClaimsOfficer() ||
-        isAdmin() ||
-        isUniversityRep(resource.data.universityId)
-      );
+      allow read: if canReadPolicyOrClaim(claimId, resource.data, true);
 
-      // Only policyholder guardians can submit new claims
       allow create: if isAuthenticated() && (
-        (isGuardian() && request.resource.data.guardianId == request.auth.uid) ||
-        isAdmin()
+        isAdmin() ||
+        (isGuardian() && request.resource.data.get('guardianId', '') == request.auth.uid)
       );
 
-      // Updates:
-      // PRIORITY 1.5: Parents and students can only upload documents and update readiness metadata
-      // PRIORITY 1.6: Prevent unauthorized changes to decisions, approved amounts, verification status, and settlements
-      // PRIORITY 2.2: Mandatory university verification before claim approval
-      // PRIORITY 2.3: Only corresponding university registrar can certify student's records
-      // PRIORITY 2.4: Claims officers can adjudicate but cannot modify registrar verification records
-      // PRIORITY 2.5: Separation of duties prevents claims officers from adjudicating family claims
       allow update: if isAuthenticated() && (
-        isAdmin() ||
-        // 1. Parent or Student update: documents and readiness metadata only
+        request.auth.token.get('role', '') == 'admin' ||
+        getUserEmail().matches('(?i)^admin@edushield\\.demo$') ||
         (
-          (resource.data.guardianId == request.auth.uid || resource.data.studentId == request.auth.uid) &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['documents', 'readinessScore', 'readinessChecklist', 'updatedAt']) &&
-          request.resource.data.approvedAmount == resource.data.approvedAmount &&
-          request.resource.data.status == resource.data.status &&
-          request.resource.data.universityVerification == resource.data.universityVerification &&
-          request.resource.data.reviews == resource.data.reviews &&
-          request.resource.data.payment == resource.data.payment
-        ) ||
-        // 2. University Registrar update: institutional fee verification outcome
-        (
-          isUniversityRep(resource.data.universityId) &&
-          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['universityVerification', 'status', 'readinessScore', 'updatedAt']) &&
-          request.resource.data.approvedAmount == resource.data.approvedAmount &&
-          request.resource.data.payment == resource.data.payment &&
-          request.resource.data.reviews == resource.data.reviews &&
-          request.resource.data.guardianId == resource.data.guardianId &&
-          request.resource.data.policyId == resource.data.policyId &&
-          request.resource.data.universityId == resource.data.universityId &&
-          request.resource.data.status in ['ASSESSMENT', 'UNIVERSITY_VERIFICATION_PENDING', 'DOCUMENTS_REQUIRED']
-        ) ||
-        // 3. Claims Officer update: adjudication, reviews, and status changes with separation of duties
-        (
-          isClaimsOfficer() &&
-          resource.data.guardianId != request.auth.uid &&
-          request.resource.data.guardianId == resource.data.guardianId &&
-          request.resource.data.policyId == resource.data.policyId &&
-          request.resource.data.universityId == resource.data.universityId &&
-          // Cannot modify university verification certification
-          request.resource.data.universityVerification == resource.data.universityVerification &&
-          // Mandatory university verification before approval
           (
-            request.resource.data.status != 'APPROVED' || (
-              resource.data.universityVerification.status in ['VERIFIED', 'VERIFIED_PAID', 'VERIFIED_OUTSTANDING']
-            )
-          )
+            isGuardianOwner(resource.data.get('guardianId', '')) ||
+            isStudentOwner(claimId, resource.data)
+          ) &&
+          isValidClaimantDocUpdate(resource.data, request.resource.data)
+        ) ||
+        (
+          resource.data.get('universityId', '') != '' &&
+          isDemoRegistrarForUniv(resource.data.get('universityId', '')) &&
+          isValidRegistrarClaimUpdate(resource.data, request.resource.data)
+        ) ||
+        (
+          (
+            request.auth.token.get('role', '') == 'claims_officer' ||
+            getUserEmail().matches('(?i)^officer@edushield\\.demo$')
+          ) &&
+          isValidOfficerClaimUpdate(resource.data, request.resource.data)
+        ) ||
+        (
+          userDocExists() &&
+          canStaffUpdateClaimWithUserDoc(userDocData(), resource.data, request.resource.data)
         )
       );
 
@@ -337,40 +499,53 @@ service cloud.firestore {
     // ========================================================
     match /notifications/{notifId} {
       allow read: if isAuthenticated() && (
-        resource.data.userId == request.auth.uid ||
-        resource.data.userId == 'all' ||
-        isAdmin()
-      );
-      
-      // PRIORITY 1.7: Restrict notification creation to authorized roles/operations
-      allow create: if isAuthenticated() && (
+        resource.data.get('userId', '') == request.auth.uid ||
+        resource.data.get('userId', '') == 'all' ||
+        isDemoGuardianOwner(resource.data.get('userId', '')) ||
         isAdmin() ||
+        (isClaimsOfficer() && resource.data.get('userId', '') in ['usr_officer_1', 'claims_officer']) ||
+        (
+          userDocExists() &&
+          isActiveUserData(userDocData()) &&
+          resource.data.get('userId', '') == userDocData().get('role', '')
+        )
+      );
+
+      allow create: if isAuthenticated() && (
         isClaimsOfficer() ||
         isUniversity() ||
-        (isGuardian() && request.resource.data.userId == 'usr_officer_1')
+        (isGuardian() && request.resource.data.get('userId', '') in ['usr_officer_1', 'claims_officer'])
       );
-      
-      // Recipients can only mark notifications as read
+
       allow update: if isAuthenticated() && (
-        isOwner(resource.data.userId) || isAdmin()
+        isOwner(resource.data.get('userId', '')) ||
+        isDemoGuardianOwner(resource.data.get('userId', '')) ||
+        isAdmin() ||
+        (isClaimsOfficer() && resource.data.get('userId', '') in ['usr_officer_1', 'claims_officer']) ||
+        (
+          userDocExists() &&
+          isActiveUserData(userDocData()) &&
+          resource.data.get('userId', '') == userDocData().get('role', '')
+        )
       ) && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']);
-      
-      allow delete: if isAuthenticated() && (isOwner(resource.data.userId) || isAdmin());
+
+      allow delete: if isAuthenticated() && (
+        isAdmin() ||
+        isOwner(resource.data.get('userId', ''))
+      );
     }
 
     // ========================================================
     // 9. Immutable Audit Trail (/auditLogs)
     // ========================================================
     match /auditLogs/{logId} {
-      allow read: if isClaimsOfficer() || isAdmin() || isUniversity();
-      
-      // PRIORITY 1.8: Audit records must bind to the authenticated caller to resist spoofing
+      allow read: if isClaimsOfficer() || isUniversity();
+
       allow create: if isAuthenticated() && (
-        request.resource.data.performedByUserId == request.auth.uid ||
+        request.resource.data.get('performedByUserId', '') == request.auth.uid ||
         isAdmin()
       );
-      
-      // Strictly immutable: No update or deletion under Guidewire compliance standards
+
       allow update, delete: if false;
     }
   }

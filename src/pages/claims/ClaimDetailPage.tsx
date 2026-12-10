@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { ClaimsRepo } from '../../repositories/firestoreRepo';
+import { resolveUniversityId } from '../../services/scopedDataService';
 import { EducationClaim, DocumentType } from '../../models/insurance';
 import { claimService } from '../../services/claimService';
 import { formatINR, formatDate } from '../../utils/businessRules';
@@ -91,14 +92,14 @@ export const ClaimDetailPage: React.FC = () => {
   // Authorization Check
   const isDemoGuardian = user?.email === 'guardian@edushield.demo';
   const isDemoStudent = user?.email === 'student@edushield.demo';
-  const isDemoUniv = user?.email === 'university@edushield.demo';
+  const resolvedUnivId = resolveUniversityId(user);
 
   const isAuthorized = 
     role === 'admin' ||
     role === 'claims_officer' ||
     (role === 'guardian' && (claim.guardianId === user?.id || (isDemoGuardian && claim.guardianId === 'usr_guardian_1'))) ||
     (role === 'student' && (claim.studentId === user?.id || claim.studentName.toLowerCase() === user?.displayName.toLowerCase() || (isDemoStudent && claim.id === 'clm_active_1'))) ||
-    (role === 'university' && (claim.universityId === user?.universityId || (isDemoUniv && claim.universityId === 'univ_iitd')));
+    (role === 'university' && Boolean(resolvedUnivId) && claim.universityId === resolvedUnivId);
 
   if (!isAuthorized) {
     return (

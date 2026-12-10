@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { ClaimsRepo, UniversitiesRepo } from '../../repositories/firestoreRepo';
+import { fetchScopedClaims, resolveUniversityId } from '../../services/scopedDataService';
 import { EducationClaim, University, UniversityVerificationStatus } from '../../models/insurance';
 import { claimService } from '../../services/claimService';
 import { formatINR, formatDate } from '../../utils/businessRules';
@@ -43,17 +44,22 @@ export const UniversityVerificationPage: React.FC = () => {
     async function load() {
       try {
         const [all, allUnivs] = await Promise.all([
-          ClaimsRepo.getAll(),
+          fetchScopedClaims(user, role),
           UniversitiesRepo.getAll()
         ]);
         setUniversities(allUnivs);
 
-        const isDemoUniv = user?.email === 'university@edushield.demo';
-        const targetUnivId = user?.universityId || (isDemoUniv ? 'univ_iitd' : '');
+        const targetUnivId = resolveUniversityId(user);
 
-        const univClaims = role === 'admin' 
-          ? all 
-          : all.filter(c => c.universityId === targetUnivId);
+        const univClaims = (role === 'admin'
+          ? all
+          : all.filter(c => c.universityId === targetUnivId)
+        ).sort((a, b) => {
+          const aPending = !a.universityVerification?.status || a.universityVerification.status === 'PENDING' ? 0 : 1;
+          const bPending = !b.universityVerification?.status || b.universityVerification.status === 'PENDING' ? 0 : 1;
+          if (aPending !== bPending) return aPending - bPending;
+          return new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime();
+        });
 
         setClaims(univClaims);
         if (univClaims.length > 0) {
@@ -110,8 +116,7 @@ export const UniversityVerificationPage: React.FC = () => {
     );
   }
 
-  const isDemoUniv = user?.email === 'university@edushield.demo';
-  const targetUnivId = user?.universityId || (isDemoUniv ? 'univ_iitd' : '');
+  const targetUnivId = resolveUniversityId(user);
   const myUniv = universities.find(u => u.id === targetUnivId) || universities[0];
   const activeClaim = claims.find(c => c.id === activeClaimId) || claims[0];
 
@@ -149,8 +154,9 @@ export const UniversityVerificationPage: React.FC = () => {
         user,
         verifStatus
       );
-      setClaims(prev => prev.map(c => c.id === updated.id ? updated : c));
-      setSuccessMsg(`Institutional verification recorded for ${updated.studentName}! Decision status: [${verifStatus}]. Synchronized with claim adjudication.`);
+      const persisted = (await ClaimsRepo.getById(updated.id)) || updated;
+      setClaims(prev => prev.map(c => c.id === persisted.id ? persisted : c));
+      setSuccessMsg(`Institutional verification recorded for ${persisted.studentName}! Registrar status: [${persisted.universityVerification?.status || verifStatus}], Claim stage: [${persisted.status}]. Persisted to Firestore.`);
     } catch (err: any) {
       console.error('Verification failed:', err);
       setError(err.message || 'Verification failed. Please check parameters.');

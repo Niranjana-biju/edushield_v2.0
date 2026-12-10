@@ -22,7 +22,8 @@ import {
   ChevronUp
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { PoliciesRepo, ClaimsRepo } from '../../repositories/firestoreRepo';
+import { PoliciesRepo } from '../../repositories/firestoreRepo';
+import { fetchScopedClaims, resolveUniversityId } from '../../services/scopedDataService';
 import { policyService } from '../../services/policyService';
 import { policyEngine } from '../../services/policyEngine';
 import { EducationPolicy } from '../../models/insurance';
@@ -54,8 +55,8 @@ export const PolicyDetailPage: React.FC = () => {
         setPolicy(pol);
 
         if (pol) {
-          const claims = await ClaimsRepo.findBy('policyId', pol.id);
-          setHasClaims(claims.length > 0);
+          const scopedClaims = await fetchScopedClaims(user, role);
+          setHasClaims(scopedClaims.some(c => c.policyId === pol.id));
         }
       } catch (err) {
         console.error('Failed to load policy:', err);
@@ -64,7 +65,7 @@ export const PolicyDetailPage: React.FC = () => {
       }
     }
     load();
-  }, [id]);
+  }, [id, user, role]);
 
   if (loading) {
     return <div className="max-w-4xl mx-auto py-12 px-4 text-center text-slate-500">Loading policy certificate...</div>;
@@ -84,14 +85,14 @@ export const PolicyDetailPage: React.FC = () => {
   // Authorization Check
   const isDemoGuardian = user?.email === 'guardian@edushield.demo';
   const isDemoStudent = user?.email === 'student@edushield.demo';
-  const isDemoUniv = user?.email === 'university@edushield.demo';
+  const resolvedUnivId = resolveUniversityId(user);
 
   const isAuthorized = 
     role === 'admin' ||
     role === 'claims_officer' ||
     (role === 'guardian' && (policy.guardianId === user?.id || (isDemoGuardian && policy.guardianId === 'usr_guardian_1'))) ||
     (role === 'student' && (policy.studentId === user?.id || policy.studentName.toLowerCase() === user?.displayName.toLowerCase() || (isDemoStudent && policy.id === 'pol_active_aarav'))) ||
-    (role === 'university' && (policy.universityId === user?.universityId || (isDemoUniv && policy.universityId === 'univ_iitd')));
+    (role === 'university' && Boolean(resolvedUnivId) && policy.universityId === resolvedUnivId);
 
   if (!isAuthorized) {
     return (

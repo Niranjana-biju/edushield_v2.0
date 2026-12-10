@@ -15,7 +15,7 @@ import {
   Filter
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { UsersRepo, UniversitiesRepo, AuditsRepo } from '../../repositories/firestoreRepo';
+import { UsersRepo, UniversitiesRepo } from '../../repositories/firestoreRepo';
 import { UserProfile, UserRole, University, AccountStatus } from '../../models/insurance';
 import { Badge } from '../../components/common/Badge';
 import { auditService } from '../../services/auditService';
@@ -35,16 +35,24 @@ export const UsersPage: React.FC = () => {
   const [newStatus, setNewStatus] = useState<AccountStatus>('APPROVED');
   const [newUnivId, setNewUnivId] = useState<string>('univ_iitd');
   const [isUpdating, setIsUpdating] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   useEffect(() => {
     async function load() {
-      const [allUsers, allUnivs] = await Promise.all([
-        UsersRepo.getAll(),
-        UniversitiesRepo.getAll()
-      ]);
-      setUsers(allUsers);
-      setUniversities(allUnivs);
+      try {
+        const [allUsers, allUnivs] = await Promise.all([
+          UsersRepo.getAll(),
+          UniversitiesRepo.getAll()
+        ]);
+        setUsers(allUsers);
+        setUniversities(allUnivs);
+      } catch (err: any) {
+        console.error('Failed to load user directory:', err);
+        setStatusMessage({
+          type: 'error',
+          text: `Failed to load users from database: ${err.message || 'Verify administrator permissions.'}`
+        });
+      }
     }
     load();
   }, []);
@@ -69,13 +77,18 @@ export const UsersPage: React.FC = () => {
         throw new Error('User record has no valid UID or ID.');
       }
 
+      const assignedUniversityId =
+        newRole === 'university' || newRole === 'student'
+          ? (newUnivId || editingUser.universityId || 'univ_iitd')
+          : undefined;
+
       const fullProfile: UserProfile = {
         ...editingUser,
         id: canonicalUid,
         uid: canonicalUid,
         role: newRole,
         accountStatus: newStatus,
-        ...(newRole === 'university' && newUnivId ? { universityId: newUnivId } : {}),
+        ...(assignedUniversityId ? { universityId: assignedUniversityId } : {}),
         approvedAt: newStatus === 'APPROVED' ? new Date().toISOString() : undefined,
         approvedBy: currentUser.email || currentUser.id,
         updatedAt: new Date().toISOString()
@@ -88,12 +101,15 @@ export const UsersPage: React.FC = () => {
           sanitizedDoc[k] = v;
         }
       }
-      if (newRole !== 'university') {
+      if (newRole !== 'university' && newRole !== 'student') {
         sanitizedDoc.universityId = null;
+      }
+      if (newStatus !== 'APPROVED') {
+        sanitizedDoc.approvedAt = null;
       }
 
       // 1. Persist directly to canonical Firestore document /users/{uid} FIRST.
-      // Must succeed before reporting success to user.
+      // Must succeed before updating local state or reporting success.
       const userDocRef = doc(db, 'users', canonicalUid);
       await setDoc(userDocRef, sanitizedDoc, { merge: true });
 
@@ -107,10 +123,7 @@ export const UsersPage: React.FC = () => {
       }
 
       // 2. Only after Firestore confirmation: update local repository cache
-      await UsersRepo.create(fullProfile);
-      if (editingUser.id && editingUser.id !== canonicalUid) {
-        await UsersRepo.update(editingUser.id, fullProfile);
-      }
+      UsersRepo.upsertLocal(fullProfile);
 
       // 3. Update React UI state
       setUsers(prev => prev.map(u => 
@@ -119,21 +132,31 @@ export const UsersPage: React.FC = () => {
           : u
       ));
 
-      // 4. Record immutable audit log
+      // 4. Record immutable audit log (non-blocking if audit write fails)
       const isApproval = editingUser.accountStatus !== 'APPROVED' && newStatus === 'APPROVED';
-      await auditService.log(
-        isApproval ? 'ADMIN_ACCOUNT_APPROVAL' : 'ADMIN_ROLE_CHANGE',
-        'USER',
-        canonicalUid,
-        { id: currentUser.id, name: currentUser.displayName, role: currentUser.role || 'admin' },
-        `Administrator ${currentUser.displayName} ${isApproval ? 'approved account' : 'updated privileges'} for ${editingUser.displayName} (${editingUser.email}): status=[${newStatus}], role=[${newRole}]${newRole === 'university' ? `, institution=[${newUnivId}]` : ''}.`
-      );
+      try {
+        await auditService.log(
+          isApproval ? 'ADMIN_ACCOUNT_APPROVAL' : 'ADMIN_ROLE_CHANGE',
+          'USER',
+          canonicalUid,
+          { id: currentUser.id, name: currentUser.displayName, role: currentUser.role || 'admin' },
+          `Administrator ${currentUser.displayName} ${isApproval ? 'approved account' : 'updated privileges'} for ${editingUser.displayName} (${editingUser.email}): status=[${newStatus}], role=[${newRole}]${assignedUniversityId ? `, institution=[${assignedUniversityId}]` : ''}.`
+        );
+      } catch (auditErr) {
+        console.warn('Audit log write warning after user approval:', auditErr);
+      }
 
-      setStatusMessage(`Successfully updated ${editingUser.displayName}: Status=[${newStatus}], Role=[${newRole}]. Persisted to Firestore.`);
+      setStatusMessage({
+        type: 'success',
+        text: `Successfully updated ${editingUser.displayName}: Status=[${newStatus}], Role=[${newRole}]. Persisted to Firestore.`
+      });
       setEditingUser(null);
     } catch (err: any) {
       console.error('Failed to update user account in Firestore:', err);
-      setStatusMessage(`Error saving approval to database: ${err.message || 'Operation failed. Verify administrator privileges.'}`);
+      setStatusMessage({
+        type: 'error',
+        text: `Error saving approval to database: ${err.message || 'Operation failed. Verify administrator privileges.'}`
+      });
     } finally {
       setIsUpdating(false);
     }
@@ -180,9 +203,17 @@ export const UsersPage: React.FC = () => {
 
       {/* Status Alert Message */}
       {statusMessage && (
-        <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
-          <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
-          <span>{statusMessage}</span>
+        <div className={`p-3.5 rounded-xl border text-xs flex items-center gap-2 ${
+          statusMessage.type === 'error'
+            ? 'bg-rose-50 border-rose-200 text-rose-800'
+            : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+        }`}>
+          {statusMessage.type === 'error' ? (
+            <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+          )}
+          <span>{statusMessage.text}</span>
         </div>
       )}
 
@@ -433,11 +464,11 @@ export const UsersPage: React.FC = () => {
                 </select>
               </div>
 
-              {/* Institution Selection for University Registrar */}
-              {newRole === 'university' && (
+              {/* Institution Selection for University Registrar or Student */}
+              {(newRole === 'university' || newRole === 'student') && (
                 <div>
                   <label className="block font-semibold text-slate-700 uppercase tracking-wider mb-1">
-                    Assigned Partner University
+                    {newRole === 'university' ? 'Assigned Partner University' : 'Enrolled Partner University'}
                   </label>
                   <select
                     value={newUnivId}

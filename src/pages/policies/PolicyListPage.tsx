@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { ShieldCheck, PlusCircle, Clock, ChevronRight, FileText } from 'lucide-react';
+import { ShieldCheck, PlusCircle, Clock, ChevronRight } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { PoliciesRepo, StudentsRepo } from '../../repositories/firestoreRepo';
+import { fetchScopedPolicies } from '../../services/scopedDataService';
 import { EducationPolicy } from '../../models/insurance';
 import { formatINR, formatDate } from '../../utils/businessRules';
 import { Badge } from '../../components/common/Badge';
@@ -17,7 +17,7 @@ export const PolicyListPage: React.FC = () => {
   useEffect(() => {
     async function load() {
       try {
-        const all = await PoliciesRepo.getAll();
+        const all = await fetchScopedPolicies(user, role);
         const isDemoGuardian = user?.email === 'guardian@edushield.demo';
         const isDemoStudent = user?.email === 'student@edushield.demo';
         const isDemoUniv = user?.email === 'university@edushield.demo';

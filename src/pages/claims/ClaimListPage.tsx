@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
-import { FileText, PlusCircle, ChevronRight, Filter, Search } from 'lucide-react';
+import { FileText, PlusCircle, Search } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { ClaimsRepo } from '../../repositories/firestoreRepo';
+import { fetchScopedClaims } from '../../services/scopedDataService';
 import { EducationClaim } from '../../models/insurance';
 import { formatINR, formatDate } from '../../utils/businessRules';
 import { Badge } from '../../components/common/Badge';
@@ -19,7 +19,7 @@ export const ClaimListPage: React.FC = () => {
   useEffect(() => {
     async function load() {
       try {
-        const all = await ClaimsRepo.getAll();
+        const all = await fetchScopedClaims(user, role);
         const isDemoGuardian = user?.email === 'guardian@edushield.demo';
         const isDemoStudent = user?.email === 'student@edushield.demo';
         const isDemoUniv = user?.email === 'university@edushield.demo';

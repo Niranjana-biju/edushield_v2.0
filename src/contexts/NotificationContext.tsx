@@ -21,8 +21,27 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       setNotifications([]);
       return;
     }
-    const all = await NotificationsRepo.getAll();
-    const userNotifs = all.filter(n => n.userId === user.id || n.userId === user.role || n.userId === 'all');
+
+    const isApproved = user.accountStatus !== 'PENDING' && user.accountStatus !== 'REJECTED';
+    const targets: string[] = [user.id, 'all'];
+    if (isApproved && user.role) {
+      targets.push(user.role);
+    }
+    if (isApproved && user.role === 'claims_officer') {
+      targets.push('usr_officer_1');
+    }
+    if (isApproved && user.email === 'guardian@edushield.demo') {
+      targets.push('usr_guardian_1');
+    }
+
+    const fetched =
+      isApproved && user.role === 'admin'
+        ? await NotificationsRepo.getAll()
+        : typeof (NotificationsRepo as any).queryByIn === 'function'
+          ? await NotificationsRepo.queryByIn('userId', targets)
+          : await NotificationsRepo.getAll();
+
+    const userNotifs = fetched.filter(n => targets.includes(n.userId));
     setNotifications(userNotifs.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()));
   };
 

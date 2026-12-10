@@ -17,6 +17,7 @@ import {
 } from '../utils/businessRules';
 import { aiService } from './aiService';
 import { auditService } from './auditService';
+import { resolveUniversityId } from './scopedDataService';
 
 export interface SubmitClaimInput {
   policyId: string;
@@ -203,8 +204,9 @@ export const claimService = {
     if (!claim) throw new Error('Claim not found');
 
     // Strict Cross-University Access Guard: Registrar can only verify claims of their assigned university
-    if (univUser.role === 'university' && univUser.universityId && univUser.universityId !== claim.universityId) {
-      throw new Error(`Institutional Security Violation: You are authorized only for [${univUser.universityId}], cannot access or verify records for [${claim.universityId}].`);
+    const actorUniversityId = resolveUniversityId(univUser);
+    if (univUser.role === 'university' && (!actorUniversityId || actorUniversityId !== claim.universityId)) {
+      throw new Error(`Institutional Security Violation: You are authorized only for [${actorUniversityId || 'UNASSIGNED'}], cannot access or verify records for [${claim.universityId}].`);
     }
 
     // Validation rule: Registrars cannot falsely mark fees as paid without verifying records & providing remarks
@@ -264,47 +266,61 @@ export const claimService = {
       throw new Error(`Illegal state transition from ${claim.status} to ${nextClaimStatus}`);
     }
 
+    const updatedAt = new Date().toISOString();
     const updated = await ClaimsRepo.update(claimId, {
       universityVerification: updatedVerification,
       readinessScore,
       status: nextClaimStatus,
-      updatedAt: new Date().toISOString()
+      updatedAt
     });
 
-    // Immutable audit log
-    await auditService.log(
-      'UNIVERSITY_VERIFICATION_COMPLETED',
-      'CLAIM',
-      claimId,
-      { id: univUser.id, name: univUser.displayName, role: univUser.role },
-      `Registrar (${univUser.displayName}) recorded decision [${decisionStatus}] for ${claim.studentName} (Roll: ${studentRollNo}) at ${claim.universityName}. Certified Fee: ₹${confirmedOutstandingFee.toLocaleString('en-IN')}. Remarks: ${officerRemarks}`
-    );
+    // Secondary audit & notification records are non-blocking after claim update persists
+    try {
+      await auditService.log(
+        'UNIVERSITY_VERIFICATION_COMPLETED',
+        'CLAIM',
+        claimId,
+        { id: univUser.id, name: univUser.displayName, role: univUser.role },
+        `Registrar (${univUser.displayName}) recorded decision [${decisionStatus}] for ${claim.studentName} (Roll: ${studentRollNo}) at ${claim.universityName}. Certified Fee: ₹${confirmedOutstandingFee.toLocaleString('en-IN')}. Remarks: ${officerRemarks}`
+      );
+    } catch (auditErr) {
+      console.warn('Audit log write warning after university verification:', auditErr);
+    }
 
-    // Notify Claims Officer
-    await NotificationsRepo.create({
-      id: 'notif_' + Date.now(),
-      userId: 'usr_officer_1',
-      title: `University Fee Verification: ${decisionStatus}`,
-      message: `${claim.universityName} Registrar recorded decision [${decisionStatus}] for Claim ${claim.claimNumber} (${claim.studentName}).`,
-      type: isVerified ? 'SUCCESS' : 'WARNING',
-      read: false,
-      linkUrl: `/claims/${claimId}/review`,
-      createdAt: new Date().toISOString()
-    });
+    try {
+      await NotificationsRepo.create({
+        id: 'notif_' + Date.now(),
+        userId: 'usr_officer_1',
+        title: `University Fee Verification: ${decisionStatus}`,
+        message: `${claim.universityName} Registrar recorded decision [${decisionStatus}] for Claim ${claim.claimNumber} (${claim.studentName}).`,
+        type: isVerified ? 'SUCCESS' : 'WARNING',
+        read: false,
+        linkUrl: `/claims/${claimId}/review`,
+        createdAt: new Date().toISOString()
+      });
 
-    // Notify Parent/Guardian
-    await NotificationsRepo.create({
-      id: 'notif_guard_' + Date.now(),
-      userId: claim.guardianId,
-      title: `University Verification: ${decisionStatus}`,
-      message: `${claim.universityName} Registrar has verified your student's fee ledger with status [${decisionStatus}].`,
-      type: isVerified ? 'SUCCESS' : 'INFO',
-      read: false,
-      linkUrl: `/claims/${claimId}`,
-      createdAt: new Date().toISOString()
-    });
+      await NotificationsRepo.create({
+        id: 'notif_guard_' + Date.now(),
+        userId: claim.guardianId,
+        title: `University Verification: ${decisionStatus}`,
+        message: `${claim.universityName} Registrar has verified your student's fee ledger with status [${decisionStatus}].`,
+        type: isVerified ? 'SUCCESS' : 'INFO',
+        read: false,
+        linkUrl: `/claims/${claimId}`,
+        createdAt: new Date().toISOString()
+      });
+    } catch (notifErr) {
+      console.warn('Notification write warning after university verification:', notifErr);
+    }
 
-    return updated!;
+    return {
+      ...claim,
+      ...(updated || {}),
+      universityVerification: updatedVerification,
+      readinessScore,
+      status: nextClaimStatus,
+      updatedAt
+    };
   },
 
   async adjudicateClaim(

@@ -8,7 +8,8 @@ import {
   deleteDoc, 
   query, 
   where,
-  orderBy
+  orderBy,
+  QueryConstraint
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { 
@@ -147,6 +148,103 @@ export class Repository<T extends { id: string }> {
     }
   }
 
+  getLocalOnly(): T[] {
+    return this.getLocal();
+  }
+
+  upsertLocal(item: T): void {
+    const local = this.getLocal();
+    const existingIndex = local.findIndex(i => i.id === item.id);
+    if (existingIndex >= 0) {
+      local[existingIndex] = item;
+    } else {
+      local.unshift(item);
+    }
+    this.setLocal(local);
+  }
+
+  async queryByField(field: string, value: any): Promise<T[]> {
+    if (value === undefined || value === null || value === '') {
+      return [];
+    }
+    try {
+      const colRef = collection(db, this.collectionName);
+      const q = query(colRef, where(field, '==', value));
+      const snapshot = await getDocs(q);
+      const firestoreItems = snapshot.docs.map((d: any) => {
+        const raw = { ...d.data(), id: d.id };
+        return this.sanitizer ? this.sanitizer(raw) : (raw as T);
+      });
+      const local = this.getLocal();
+      // Replace cached entries matching this query filter with authoritative Firestore results
+      const otherLocal = local.filter((item: any) => item[field] !== value);
+      this.setLocal([...firestoreItems, ...otherLocal]);
+      return firestoreItems;
+    } catch (err: any) {
+      if (err?.code === 'permission-denied') {
+        console.error(`Firestore permission denied querying ${this.collectionName} by ${field}:`, err);
+      } else {
+        console.warn(`Firestore queryByField fallback for ${this.collectionName}.${field}:`, err);
+      }
+      const local = this.getLocal();
+      return local.filter((item: any) => item[field] === value);
+    }
+  }
+
+  async queryByIn(field: string, values: any[]): Promise<T[]> {
+    const cleanValues = Array.from(new Set(values.filter(v => v !== undefined && v !== null && v !== '')));
+    if (cleanValues.length === 0) return [];
+    const chunk = cleanValues.slice(0, 30);
+    try {
+      const colRef = collection(db, this.collectionName);
+      const q = query(colRef, where(field, 'in', chunk));
+      const snapshot = await getDocs(q);
+      const firestoreItems = snapshot.docs.map((d: any) => {
+        const raw = { ...d.data(), id: d.id };
+        return this.sanitizer ? this.sanitizer(raw) : (raw as T);
+      });
+      const local = this.getLocal();
+      const mergedMap = new Map<string, T>();
+      local
+        .filter((item: any) => chunk.includes(item[field]))
+        .forEach(item => mergedMap.set(item.id, item));
+      firestoreItems.forEach(item => mergedMap.set(item.id, item));
+      return Array.from(mergedMap.values());
+    } catch (err: any) {
+      if (err?.code === 'permission-denied') {
+        console.error(`Firestore permission denied querying ${this.collectionName} (${field} in ...):`, err);
+      } else {
+        console.warn(`Firestore queryByIn fallback for ${this.collectionName}.${field}:`, err);
+      }
+      const local = this.getLocal();
+      return local.filter((item: any) => chunk.includes(item[field]));
+    }
+  }
+
+  async queryByFilters(constraints: QueryConstraint[], localPredicate: (item: T) => boolean): Promise<T[]> {
+    try {
+      const colRef = collection(db, this.collectionName);
+      const q = query(colRef, ...constraints);
+      const snapshot = await getDocs(q);
+      const firestoreItems = snapshot.docs.map((d: any) => {
+        const raw = { ...d.data(), id: d.id };
+        return this.sanitizer ? this.sanitizer(raw) : (raw as T);
+      });
+      const local = this.getLocal();
+      const mergedMap = new Map<string, T>();
+      local.filter(localPredicate).forEach(item => mergedMap.set(item.id, item));
+      firestoreItems.forEach(item => mergedMap.set(item.id, item));
+      return Array.from(mergedMap.values());
+    } catch (err: any) {
+      if (err?.code === 'permission-denied') {
+        console.error(`Firestore permission denied querying ${this.collectionName}:`, err);
+      } else {
+        console.warn(`Firestore queryByFilters fallback for ${this.collectionName}:`, err);
+      }
+      return this.getLocal().filter(localPredicate);
+    }
+  }
+
   async getAll(): Promise<T[]> {
     try {
       const colRef = collection(db, this.collectionName);
@@ -166,8 +264,12 @@ export class Repository<T extends { id: string }> {
         this.setLocal(merged);
         return merged;
       }
-    } catch (err) {
-      console.warn(`Firestore read fallback to local cache for ${this.collectionName}:`, err);
+    } catch (err: any) {
+      if (err?.code === 'permission-denied') {
+        console.error(`Firestore permission denied reading ${this.collectionName}:`, err);
+      } else {
+        console.warn(`Firestore read fallback to local cache for ${this.collectionName}:`, err);
+      }
     }
     return this.getLocal();
   }
@@ -190,33 +292,49 @@ export class Repository<T extends { id: string }> {
         this.setLocal(local);
         return item;
       }
-    } catch (err) {
-      console.warn(`Firestore getById fallback for ${this.collectionName}/${id}:`, err);
+    } catch (err: any) {
+      if (err?.code === 'permission-denied') {
+        console.error(`Firestore permission denied reading ${this.collectionName}/${id}:`, err);
+      } else {
+        console.warn(`Firestore getById fallback for ${this.collectionName}/${id}:`, err);
+      }
     }
     const local = this.getLocal();
     return local.find(i => i.id === id) || null;
   }
 
   async create(item: T): Promise<T> {
-    const local = this.getLocal();
-    const existingIndex = local.findIndex(i => i.id === item.id);
-    if (existingIndex >= 0) {
-      local[existingIndex] = item;
-    } else {
-      local.unshift(item);
-    }
-    this.setLocal(local);
-
     try {
       const docRef = doc(db, this.collectionName, item.id);
       await setDoc(docRef, item, { merge: true });
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.code === 'permission-denied' || err?.code === 'unauthenticated') {
+        console.error(`Firestore write denied for ${this.collectionName}/${item.id}:`, err);
+        throw new Error(`Permission denied saving record to ${this.collectionName}: ${err.message || 'Verify Firestore security rules and account permissions.'}`);
+      }
       console.warn(`Firestore write warning for ${this.collectionName}:`, err);
     }
+
+    this.upsertLocal(item);
     return item;
   }
 
   async update(id: string, updates: Partial<T>): Promise<T | null> {
+    try {
+      const docRef = doc(db, this.collectionName, id);
+      await updateDoc(docRef, updates as any);
+    } catch (err: any) {
+      if (err?.code === 'permission-denied' || err?.code === 'unauthenticated') {
+        console.error(`Firestore update denied for ${this.collectionName}/${id}:`, err);
+        throw new Error(`Permission denied updating record in ${this.collectionName}: ${err.message || 'Verify Firestore security rules and account permissions.'}`);
+      }
+      if (err?.code === 'not-found' && ['educationClaims', 'educationPolicies', 'quotes', 'students'].includes(this.collectionName)) {
+        console.error(`Firestore document not found for ${this.collectionName}/${id}:`, err);
+        throw new Error(`Record ${id} was not found in Firestore ${this.collectionName}.`);
+      }
+      console.warn(`Firestore update warning for ${this.collectionName}/${id}:`, err);
+    }
+
     const local = this.getLocal();
     const index = local.findIndex(i => i.id === id);
     let updated: T;
@@ -228,27 +346,24 @@ export class Repository<T extends { id: string }> {
       local[index] = updated;
     }
     this.setLocal(local);
-
-    try {
-      const docRef = doc(db, this.collectionName, id);
-      await setDoc(docRef, updates as any, { merge: true });
-    } catch (err) {
-      console.warn(`Firestore update warning for ${this.collectionName}/${id}:`, err);
-    }
     return updated;
   }
 
   async delete(id: string): Promise<boolean> {
-    const local = this.getLocal();
-    const filtered = local.filter(i => i.id !== id);
-    this.setLocal(filtered);
-
     try {
       const docRef = doc(db, this.collectionName, id);
       await deleteDoc(docRef);
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.code === 'permission-denied' || err?.code === 'unauthenticated') {
+        console.error(`Firestore delete denied for ${this.collectionName}/${id}:`, err);
+        throw new Error(`Permission denied deleting record from ${this.collectionName}: ${err.message || 'Verify Firestore security rules and account permissions.'}`);
+      }
       console.warn(`Firestore delete warning for ${this.collectionName}/${id}:`, err);
     }
+
+    const local = this.getLocal();
+    const filtered = local.filter(i => i.id !== id);
+    this.setLocal(filtered);
     return true;
   }
 

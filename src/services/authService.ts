@@ -10,7 +10,6 @@ import {
 import { doc, getDoc, setDoc, updateDoc, collection, query, where, getDocs } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import { UserProfile, UserRole, AccountStatus } from '../models/insurance';
-import { DEMO_USERS } from '../utils/seedData';
 import { UsersRepo } from '../repositories/firestoreRepo';
 import { auditService } from './auditService';
 
@@ -116,7 +115,7 @@ export const authService = {
   },
 
   /**
-   * Fetch user profile from Firestore /users/{uid} with fallback to UsersRepo
+   * Fetch user profile from Firestore /users/{uid} with safe local fallback
    */
   async getUserProfile(uid: string, email: string = ''): Promise<UserProfile> {
     const normalizedEmail = email.toLowerCase().trim();
@@ -164,22 +163,26 @@ export const authService = {
           }
         }
 
-        // Cache in UsersRepo
+        // Cache locally without triggering redundant Firestore writes
         try {
-          await UsersRepo.create({ ...data, id: uid, uid });
+          if (typeof (UsersRepo as any).upsertLocal === 'function') {
+            (UsersRepo as any).upsertLocal({ ...data, id: uid, uid });
+          } else {
+            await UsersRepo.create({ ...data, id: uid, uid });
+          }
         } catch {
           // Non-blocking
         }
 
-        return data;
+        return { ...data, id: uid, uid };
       }
     } catch (err) {
       console.warn('Firestore getUserProfile read warning:', err);
     }
 
-    // Check if an existing profile exists in Firestore by email query
-    try {
-      if (normalizedEmail) {
+    // Admin-only email lookup in Firestore (non-admins cannot list /users under security rules)
+    if (demoConfig?.role === 'admin' && normalizedEmail) {
+      try {
         const usersCol = collection(db, 'users');
         const q = query(usersCol, where('email', '==', normalizedEmail));
         const qSnap = await getDocs(q);
@@ -194,7 +197,11 @@ export const authService = {
             accountStatus: status,
             updatedAt: new Date().toISOString()
           };
-          await UsersRepo.create(canonicalProfile);
+          if (typeof (UsersRepo as any).upsertLocal === 'function') {
+            (UsersRepo as any).upsertLocal(canonicalProfile);
+          } else {
+            await UsersRepo.create(canonicalProfile);
+          }
           try {
             await setDoc(doc(db, 'users', uid), canonicalProfile, { merge: true });
           } catch (setErr) {
@@ -202,14 +209,17 @@ export const authService = {
           }
           return canonicalProfile;
         }
+      } catch (queryErr) {
+        console.warn('Firestore query by email warning in getUserProfile:', queryErr);
       }
-    } catch (queryErr) {
-      console.warn('Firestore query by email warning in getUserProfile:', queryErr);
     }
 
-    // Check if an existing profile exists in UsersRepo matching email or uid (e.g. seeded demo user or admin pre-provisioned/approved)
+    // Check if an existing profile exists in local UsersRepo cache matching email or uid
     try {
-      const cachedUsers = await UsersRepo.getAll();
+      const cachedUsers: UserProfile[] =
+        typeof (UsersRepo as any).getLocalOnly === 'function'
+          ? (UsersRepo as any).getLocalOnly()
+          : await UsersRepo.getAll();
       const existingByEmailOrUid = cachedUsers.find(
         u => (u.email && u.email.toLowerCase().trim() === normalizedEmail) || u.id === uid || u.uid === uid
       );
@@ -223,7 +233,11 @@ export const authService = {
           role: existingByEmailOrUid.role ?? null,
           updatedAt: new Date().toISOString()
         };
-        await UsersRepo.create(linkedProfile);
+        if (typeof (UsersRepo as any).upsertLocal === 'function') {
+          (UsersRepo as any).upsertLocal(linkedProfile);
+        } else {
+          await UsersRepo.create(linkedProfile);
+        }
         try {
           await setDoc(doc(db, 'users', uid), linkedProfile, { merge: true });
         } catch (setErr) {
@@ -250,7 +264,11 @@ export const authService = {
         updatedAt: new Date().toISOString()
       };
 
-      await UsersRepo.create(demoProfile);
+      if (typeof (UsersRepo as any).upsertLocal === 'function') {
+        (UsersRepo as any).upsertLocal(demoProfile);
+      } else {
+        await UsersRepo.create(demoProfile);
+      }
       try {
         await setDoc(doc(db, 'users', uid), demoProfile, { merge: true });
       } catch (writeErr) {
@@ -259,9 +277,8 @@ export const authService = {
       return demoProfile;
     }
 
-    // PRIORITY 1 & RULE 2/3: Login must NEVER recreate or reset an existing profile in Firestore.
+    // Login must NEVER recreate or reset an existing profile in Firestore.
     // Truly new accounts without any profile anywhere return an in-memory pending applicant object.
-    // We intentionally DO NOT call setDoc or UsersRepo.create with pendingProfile during login.
     return {
       id: uid,
       uid,
@@ -350,7 +367,6 @@ export const authService = {
 
     // Public registration assigns safe role ('guardian' or 'student') with accountStatus: 'PENDING'
     // Users cannot self-promote to privileged roles or approve their own accounts.
-    // Privileged roles ('claims_officer', 'university', 'admin') or active access require administrator approval.
     const safeRole: UserRole = (requestedRole === 'student') ? 'student' : 'guardian';
 
     try {
@@ -365,7 +381,10 @@ export const authService = {
         if (snap.exists()) {
           existingProfile = snap.data() as UserProfile;
         } else {
-          const cachedUsers = await UsersRepo.getAll();
+          const cachedUsers: UserProfile[] =
+            typeof (UsersRepo as any).getLocalOnly === 'function'
+              ? (UsersRepo as any).getLocalOnly()
+              : await UsersRepo.getAll();
           const match = cachedUsers.find(
             u => u.email && u.email.toLowerCase().trim() === cleanEmail.toLowerCase()
           );
@@ -404,11 +423,19 @@ export const authService = {
         sanitizedDoc.universityId = null;
       }
 
-      await UsersRepo.create(newProfile);
       try {
         await setDoc(doc(db, 'users', cred.user.uid), sanitizedDoc, { merge: true });
-      } catch (dbErr) {
-        console.warn('Error saving user profile to Firestore:', dbErr);
+      } catch (dbErr: any) {
+        console.error('Error saving user profile to Firestore:', dbErr);
+        if (dbErr?.code === 'permission-denied' || dbErr?.code === 'unauthenticated') {
+          throw new Error('Registration failed: Cloud Firestore denied permission to save your application profile. Please deploy updated Firestore security rules.');
+        }
+      }
+
+      if (typeof (UsersRepo as any).upsertLocal === 'function') {
+        (UsersRepo as any).upsertLocal(newProfile);
+      } else {
+        await UsersRepo.create(newProfile);
       }
 
       try {

@@ -3,26 +3,22 @@ import {
   Sparkles, 
   Send, 
   ShieldCheck, 
-  FileText, 
   CheckCircle2, 
   AlertTriangle, 
   BookOpen, 
-  FileCheck,
-  Building,
   HelpCircle
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { PoliciesRepo, ClaimsRepo } from '../../repositories/firestoreRepo';
+import { fetchScopedPolicies, fetchScopedClaims } from '../../services/scopedDataService';
 import { EducationPolicy, EducationClaim } from '../../models/insurance';
-import { aiService, PolicyExplanationResult, DocumentAnalysisResult } from '../../services/aiService';
-import { Badge } from '../../components/common/Badge';
+import { aiService, DocumentAnalysisResult } from '../../services/aiService';
 
 export const AIAssistantPage: React.FC = () => {
-  const { user } = useAuth();
+  const { user, role } = useAuth();
   const [policies, setPolicies] = useState<EducationPolicy[]>([]);
   const [selectedPolicyId, setSelectedPolicyId] = useState<string>('');
   const [claims, setClaims] = useState<EducationClaim[]>([]);
-  const [selectedClaimId, setSelectedClaimId] = useState<string>('');
+  const [selectedClaimId] = useState<string>('');
 
   const [activeTab, setActiveTab] = useState<'policy_explainer' | 'doc_assistant'>('policy_explainer');
 
@@ -51,23 +47,20 @@ export const AIAssistantPage: React.FC = () => {
     async function load() {
       try {
         const [allPols, allClaims] = await Promise.all([
-          PoliciesRepo.getAll(),
-          ClaimsRepo.getAll()
+          fetchScopedPolicies(user, role),
+          fetchScopedClaims(user, role)
         ]);
         setPolicies(allPols);
         if (allPols.length > 0) {
           setSelectedPolicyId(allPols[0].id);
         }
         setClaims(allClaims);
-        if (allClaims.length > 0) {
-          setSelectedClaimId(allClaims[0].id);
-        }
       } catch (err) {
         console.error('Failed to load AI context:', err);
       }
     }
     load();
-  }, [user]);
+  }, [user, role]);
 
   const activePolicy = policies.find(p => p.id === selectedPolicyId) || policies[0];
   const activeClaim = claims.find(c => c.id === selectedClaimId) || claims[0];
@@ -93,7 +86,7 @@ export const AIAssistantPage: React.FC = () => {
           requiredDocs: res.requiredDocuments
         }
       ]);
-    } catch (err) {
+    } catch {
       setChatHistory(prev => [
         ...prev,
         {

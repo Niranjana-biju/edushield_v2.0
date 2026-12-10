@@ -50,6 +50,12 @@ import {
   DocumentType 
 } from '../../models/insurance';
 import { claimService } from '../../services/claimService';
+import {
+  fetchScopedPolicies,
+  fetchScopedClaims,
+  fetchScopedStudents,
+  resolveUniversityId
+} from '../../services/scopedDataService';
 import { formatINR, formatDate } from '../../utils/businessRules';
 import { StatCard } from '../../components/common/StatCard';
 import { Badge } from '../../components/common/Badge';
@@ -79,6 +85,7 @@ export const DashboardPage: React.FC = () => {
   const [childRollNo, setChildRollNo] = useState('');
   const [isRegisteringChild, setIsRegisteringChild] = useState(false);
   const [childRegSuccess, setChildRegSuccess] = useState<string | null>(null);
+  const [childRegError, setChildRegError] = useState<string | null>(null);
 
   // Quick document upload state for students
   const [studentDocModalOpen, setStudentDocModalOpen] = useState(false);
@@ -88,14 +95,19 @@ export const DashboardPage: React.FC = () => {
 
   useEffect(() => {
     async function loadData() {
+      if (!user || !role) {
+        setLoading(false);
+        return;
+      }
       setLoading(true);
       try {
+        const canReadAudits = role === 'admin' || role === 'claims_officer' || role === 'university';
         const [allPolicies, allClaims, allStudents, allUniversities, allAudits] = await Promise.all([
-          PoliciesRepo.getAll(),
-          ClaimsRepo.getAll(),
-          StudentsRepo.getAll(),
+          fetchScopedPolicies(user, role),
+          fetchScopedClaims(user, role),
+          fetchScopedStudents(user, role),
           UniversitiesRepo.getAll(),
-          AuditsRepo.getAll()
+          canReadAudits ? AuditsRepo.getAll() : Promise.resolve([])
         ]);
         setPolicies(allPolicies);
         setClaims(allClaims);
@@ -115,6 +127,7 @@ export const DashboardPage: React.FC = () => {
     e.preventDefault();
     if (!user || !childName.trim()) return;
     setIsRegisteringChild(true);
+    setChildRegError(null);
 
     try {
       const selectedUniv = universities.find(u => u.id === childUnivId) || universities[0];
@@ -134,6 +147,8 @@ export const DashboardPage: React.FC = () => {
         studentIdNumber: childRollNo.trim() || `STU-${Date.now().toString().slice(-6)}`,
         annualTuitionFee: Number(childTuition),
         otherEligibleExpenses: 60000,
+        enrollmentStatus: 'ENROLLED',
+        verificationStatus: 'PENDING',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString()
       };
@@ -147,8 +162,9 @@ export const DashboardPage: React.FC = () => {
         setRegisterChildModalOpen(false);
         setChildRegSuccess(null);
       }, 1500);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to register child:', err);
+      setChildRegError(err?.message || 'Failed to register child in database.');
     } finally {
       setIsRegisteringChild(false);
     }
@@ -210,9 +226,9 @@ export const DashboardPage: React.FC = () => {
           onRegisterChild={() => setRegisterChildModalOpen(true)}
           onRefreshData={() => {
             Promise.all([
-              PoliciesRepo.getAll(),
-              ClaimsRepo.getAll(),
-              StudentsRepo.getAll()
+              fetchScopedPolicies(user, role),
+              fetchScopedClaims(user, role),
+              fetchScopedStudents(user, role)
             ]).then(([p, c, s]) => {
               setPolicies(p);
               setClaims(c);
@@ -243,6 +259,11 @@ export const DashboardPage: React.FC = () => {
               {childRegSuccess && (
                 <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs">
                   {childRegSuccess}
+                </div>
+              )}
+              {childRegError && (
+                <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs">
+                  {childRegError}
                 </div>
               )}
 
@@ -726,8 +747,7 @@ export const DashboardPage: React.FC = () => {
   // 4. UNIVERSITY REGISTRAR DASHBOARD VIEW
   // ==========================================
   if (role === 'university') {
-    const isCanonicalDemo = user?.email === 'university@edushield.demo';
-    const currentUnivId = user?.universityId || (isCanonicalDemo ? 'univ_iitd' : '');
+    const currentUnivId = resolveUniversityId(user);
     const myUniv = universities.find(u => u.id === currentUnivId) || universities[0];
 
     const univClaims = claims.filter(c => c.universityId === currentUnivId);

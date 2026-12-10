@@ -11,7 +11,7 @@ import {
   Paperclip
 } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
-import { PoliciesRepo } from '../../repositories/firestoreRepo';
+import { fetchScopedPolicies } from '../../services/scopedDataService';
 import { EducationPolicy, ClaimType, DocumentType } from '../../models/insurance';
 import { claimService } from '../../services/claimService';
 import { formatINR, formatDate } from '../../utils/businessRules';
@@ -66,7 +66,7 @@ export const NewClaimPage: React.FC = () => {
   useEffect(() => {
     async function load() {
       try {
-        const all = await PoliciesRepo.getAll();
+        const all = await fetchScopedPolicies(user, user?.role || null);
         const isDemoGuardian = user?.email === 'guardian@edushield.demo';
         const myPolicies = all.filter(p => p.status === 'ACTIVE' && (
           p.guardianId === user?.id || 

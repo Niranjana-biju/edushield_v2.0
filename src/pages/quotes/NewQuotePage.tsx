@@ -19,6 +19,7 @@ import {
   UniversitiesRepo, 
   ProductsRepo 
 } from '../../repositories/firestoreRepo';
+import { fetchScopedStudents } from '../../services/scopedDataService';
 import { 
   Student, 
   University, 
@@ -69,7 +70,7 @@ export const NewQuotePage: React.FC = () => {
     async function init() {
       try {
         const [studs, univs, prods] = await Promise.all([
-          StudentsRepo.getAll(),
+          fetchScopedStudents(user, user?.role || null),
           UniversitiesRepo.getAll(),
           ProductsRepo.getAll()
         ]);
@@ -104,7 +105,7 @@ export const NewQuotePage: React.FC = () => {
       }
     }
     init();
-  }, [searchParams]);
+  }, [searchParams, user]);
 
   // Sync selected existing student
   useEffect(() => {
@@ -210,6 +211,8 @@ export const NewQuotePage: React.FC = () => {
           studentIdNumber: `STU-${Date.now().toString().slice(-6)}`,
           annualTuitionFee: Number(annualTuition),
           otherEligibleExpenses: Number(otherExpenses),
+          enrollmentStatus: 'ENROLLED',
+          verificationStatus: 'PENDING',
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         };

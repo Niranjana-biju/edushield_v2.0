@@ -1,19 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { 
   FileText, 
-  Download, 
-  Table, 
-  ShieldCheck, 
-  Calendar, 
-  Filter,
-  CheckCircle2
+  Download
 } from 'lucide-react';
-import { 
-  QuotesRepo, 
-  PoliciesRepo, 
-  ClaimsRepo, 
-  AuditsRepo 
-} from '../../repositories/firestoreRepo';
+import { AuditsRepo } from '../../repositories/firestoreRepo';
+import {
+  fetchScopedPolicies,
+  fetchScopedClaims,
+  fetchScopedQuotes
+} from '../../services/scopedDataService';
 import { 
   Quote, 
   EducationPolicy, 
@@ -30,20 +25,20 @@ export const ReportsPage: React.FC = () => {
   const [claims, setClaims] = useState<EducationClaim[]>([]);
   const [quotes, setQuotes] = useState<Quote[]>([]);
   const [audits, setAudits] = useState<AuditLog[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [, setLoading] = useState(true);
 
   useEffect(() => {
     async function load() {
       try {
         const [p, c, q, a] = await Promise.all([
-          PoliciesRepo.getAll(),
-          ClaimsRepo.getAll(),
-          QuotesRepo.getAll(),
+          fetchScopedPolicies(user, role),
+          fetchScopedClaims(user, role),
+          fetchScopedQuotes(user, role),
           AuditsRepo.getAll()
         ]);
 
         if (role === 'university') {
-          const univId = user?.universityId || '';
+          const univId = user?.universityId || (user?.email === 'university@edushield.demo' ? 'univ_iitd' : '');
           setPolicies(p.filter(item => item.universityId === univId));
           setClaims(c.filter(item => item.universityId === univId));
           setQuotes(q.filter(item => item.universityId === univId));
