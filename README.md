@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # EduShield — AI-Powered Education Insurance Platform
 ### Final Year B.Tech CSE Project • Inspired by Guidewire PolicyCenter & ClaimCenter
 
@@ -226,3 +227,6 @@ When an authenticated Parent/Guardian purchases a policy for an enrolled student
 
 ## 📑 Detailed Documentation
 See **[`DOCUMENTATION.md`](./DOCUMENTATION.md)** for the complete technical report, database schema, mathematical formulas, and all **25 Viva Voce Questions and Detailed Answers**.
+=======
+# edushield_v2.0
+>>>>>>> 6e72d3dd47d9e1340de911b3d0b448574caead59
